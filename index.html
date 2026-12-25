@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>拆包</title>
+<meta name="theme-color" content="#16a34a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="拆包">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#14171c; --mut:#6b7280; --line:#e5e7eb; --acc:#16a34a; --acc2:#dcfce7; --err:#dc2626; --warn:#b45309; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#181b21; --fg:#e8eaed; --mut:#9aa0a6; --line:#2a2e36; --acc:#22c55e; --acc2:#13301d; --err:#f87171; --warn:#fbbf24; } }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+         padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  main { max-width:640px; margin:0 auto; padding:16px; }
+  h1 { font-size:22px; margin:8px 0 14px; display:flex; align-items:center; gap:8px; }
+  h1 small { font-size:13px; color:var(--mut); font-weight:400; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  .pick { display:block; text-align:center; border:2px dashed var(--acc); background:var(--acc2); border-radius:14px; padding:26px 12px; cursor:pointer; }
+  .pick b { display:block; font-size:18px; color:var(--acc); }
+  .pick span { color:var(--mut); font-size:13px; }
+  .pick.drag { filter:brightness(.95); }
+  button { font:inherit; border:1px solid var(--line); background:var(--card); color:var(--fg); border-radius:10px; padding:7px 12px; cursor:pointer; }
+  button.pri { background:var(--acc); border-color:var(--acc); color:#fff; }
+  button.danger { color:var(--err); }
+  button:disabled { opacity:.5; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .grow { flex:1; min-width:0; }
+  input[type=text] { font:inherit; width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--fg); }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .chip { background:var(--bg); border:1px solid var(--line); border-radius:999px; padding:2px 4px 2px 10px; font-size:13px; display:flex; align-items:center; gap:2px; }
+  .chip button { border:0; padding:0 6px; background:none; color:var(--mut); }
+  .sec { font-size:13px; color:var(--mut); margin:0 0 8px; display:flex; justify-content:space-between; align-items:center; }
+  .bar { height:8px; background:var(--line); border-radius:9px; overflow:hidden; margin:8px 0 4px; }
+  .bar i { display:block; height:100%; width:0; background:var(--acc); transition:width .2s; }
+  #log { font-size:13px; max-height:180px; overflow:auto; white-space:pre-wrap; word-break:break-all; color:var(--mut); }
+  #log .err { color:var(--err); } #log .warn { color:var(--warn); } #log .ok { color:var(--acc); }
+  .file { display:flex; gap:10px; align-items:center; padding:10px 0; border-top:1px solid var(--line); }
+  .file:first-of-type { border-top:0; }
+  .ico { width:38px; height:38px; border-radius:9px; background:var(--acc2); color:var(--acc); display:grid; place-items:center; font-size:11px; font-weight:700; flex:none; text-transform:uppercase; }
+  .fn { word-break:break-all; font-size:14px; }
+  .meta { font-size:12px; color:var(--mut); }
+  .acts { display:flex; gap:6px; flex:none; }
+  .acts button { padding:6px 9px; font-size:13px; }
+  .job { margin-bottom:12px; }
+  .jobh { display:flex; justify-content:space-between; font-size:12px; color:var(--mut); margin-bottom:2px; }
+  .empty { color:var(--mut); text-align:center; font-size:13px; padding:8px; }
+  dialog { border:0; border-radius:16px; padding:18px; width:min(92vw,420px); background:var(--card); color:var(--fg); }
+  dialog::backdrop { background:rgba(0,0,0,.45); }
+  #player { width:100vw; max-width:100vw; height:100vh; max-height:100vh; padding:0; background:#000; border-radius:0; }
+  #player video, #player img { width:100%; height:calc(100% - 56px); object-fit:contain; background:#000; }
+  #player .row { padding:8px; justify-content:flex-end; }
+  .hint { font-size:12px; color:var(--mut); }
+  .warnbox { background:#fef3c7; color:#92400e; border-radius:10px; padding:10px; font-size:13px; display:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>📦 拆包 <small>套娃压缩包一键全拆</small></h1>
+  <div class="warnbox" id="nosupport">这个浏览器版本太旧，不支持本地存储（OPFS）。请用新版 Chrome / Safari（iOS 16.4+）。</div>
+
+  <label class="pick" id="pick">
+    <b>选择压缩包</b>
+    <span>zip / 7z / rar / dzip / 改名的任意后缀都行<br>分卷请一次全部选上</span>
+    <input type="file" id="fileInput" multiple hidden>
+  </label>
+
+  <div class="card" id="runCard" hidden style="margin-top:12px">
+    <div class="sec"><span id="runLabel">准备中…</span><button id="cancelBtn" class="danger">取消</button></div>
+    <div class="bar"><i id="barFill"></i></div>
+    <div class="meta" id="runMeta"></div>
+  </div>
+
+  <div class="card" style="margin-top:12px">
+    <div class="sec"><span>常用解压密码（自动依次尝试）</span></div>
+    <div class="row"><input type="text" id="pwInput" class="grow" placeholder="添加密码，比如网站域名" autocomplete="off" autocapitalize="off"><button id="pwAdd">添加</button></div>
+    <div class="chips" id="pwChips"></div>
+  </div>
+
+  <div class="card">
+    <div class="sec"><span>解压结果</span><span><span id="usage"></span> <button id="clearAll" class="danger">全部清空</button></span></div>
+    <div id="results"><div class="empty">还没有文件</div></div>
+  </div>
+
+  <div class="card">
+    <div class="sec"><span>日志</span></div>
+    <div id="log"></div>
+  </div>
+  <p class="hint">文件只在本机处理，不会上传。解出的文件先存在浏览器自己的空间里，点「保存」或「分享」导出到相册 / 文件；导出后可点「全部清空」释放空间。</p>
+</main>
+
+<dialog id="pwDlg">
+  <form method="dialog">
+    <div style="font-weight:600;margin-bottom:4px">需要解压密码</div>
+    <div class="meta" id="pwName" style="word-break:break-all;margin-bottom:10px"></div>
+    <div id="pwWrong" style="color:var(--err);font-size:13px;margin-bottom:6px" hidden>密码不对，再试一次</div>
+    <input type="text" id="pwAsk" autocomplete="off" autocapitalize="off" placeholder="输入密码">
+    <div class="row" style="justify-content:flex-end;margin-top:12px">
+      <button value="skip">跳过</button><button value="ok" class="pri">解压</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="player">
+  <div class="row"><span class="grow meta" id="playName" style="color:#ccc;padding-left:6px"></span><button id="playClose">关闭</button></div>
+  <div id="playBox" style="height:calc(100% - 56px)"></div>
+</dialog>
+
+<script>
+const $ = s => document.querySelector(s);
+const fmt = n => n >= 1073741824 ? (n / 1073741824).toFixed(2) + ' GB' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? (n / 1024).toFixed(0) + ' KB' : n + ' B';
+const MIME = { mp4:'video/mp4', m4v:'video/mp4', mov:'video/quicktime', mkv:'video/x-matroska', webm:'video/webm', avi:'video/x-msvideo', flv:'video/x-flv',
+  wmv:'video/x-ms-wmv', ts:'video/mp2t', mpg:'video/mpeg', '3gp':'video/3gpp', jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', gif:'image/gif',
+  webp:'image/webp', heic:'image/heic', mp3:'audio/mpeg', m4a:'audio/mp4', flac:'audio/flac', wav:'audio/wav', ogg:'audio/ogg', pdf:'application/pdf', txt:'text/plain' };
+const extOf = n => { const m = n.match(/\.([^.]+)$/); return m ? m[1].toLowerCase() : ''; };
+const mimeOf = n => MIME[extOf(n)] || 'application/octet-stream';
+const supported = !!(navigator.storage && navigator.storage.getDirectory && self.Worker);
+if (!supported) $('#nosupport').style.display = 'block';
+
+/* ---- 密码 ---- */
+let pws = JSON.parse(localStorage.getItem('pws') || '[]');
+function savePws() { localStorage.setItem('pws', JSON.stringify(pws)); drawPws(); }
+function drawPws() {
+  const box = $('#pwChips'); box.innerHTML = '';
+  if (!pws.length) box.innerHTML = '<span class="hint">还没有。遇到要密码的包会弹窗问你，输对后自动记住。</span>';
+  pws.forEach((p, i) => {
+    const c = document.createElement('span'); c.className = 'chip'; c.textContent = p;
+    const x = document.createElement('button'); x.textContent = '×'; x.onclick = () => { pws.splice(i, 1); savePws(); };
+    c.append(x); box.append(c);
+  });
+}
+function addPw(p) { p = (p || '').trim(); if (!p) return; pws = [p, ...pws.filter(x => x !== p)]; savePws(); }
+$('#pwAdd').onclick = () => { addPw($('#pwInput').value); $('#pwInput').value = ''; };
+$('#pwInput').onkeydown = e => { if (e.key === 'Enter') $('#pwAdd').click(); };
+drawPws();
+
+/* ---- 日志 / 进度 ---- */
+function log(text, cls) { const d = document.createElement('div'); d.textContent = text; if (cls) d.className = cls; $('#log').append(d); $('#log').scrollTop = 1e9; }
+
+/* ---- Worker ---- */
+let worker = null, busy = false, startT = 0;
+function makeWorker() {
+  worker = new Worker('worker.js');
+  worker.onmessage = onMsg;
+  worker.onerror = e => { log('引擎出错：' + (e.message || e), 'err'); finish(); };
+}
+function onMsg(e) {
+  const m = e.data;
+  if (m.type === 'log') log(m.text, m.cls);
+  else if (m.type === 'prog') {
+    $('#runLabel').textContent = m.label;
+    const pct = m.total ? Math.min(100, m.done / m.total * 100) : 0;
+    $('#barFill').style.width = (m.total ? pct : 100) + '%';
+    const sec = (Date.now() - startT) / 1000;
+    $('#runMeta').textContent = m.total ? `${fmt(m.done)} / ${fmt(m.total)}  ·  ${pct.toFixed(0)}%` : fmt(m.done);
+  }
+  else if (m.type === 'askPw') {
+    $('#pwName').textContent = m.name; $('#pwWrong').hidden = !m.wrong; $('#pwAsk').value = '';
+    const dlg = $('#pwDlg');
+    dlg.onclose = () => { const v = dlg.returnValue === 'ok' ? $('#pwAsk').value : null; worker.postMessage({ type: 'pw', value: v }); dlg.returnValue = ''; };
+    dlg.showModal(); setTimeout(() => $('#pwAsk').focus(), 50);
+  }
+  else if (m.type === 'pwOK') { addPw(m.pw); log('🔑 密码正确，已记住', 'ok'); }
+  else if (m.type === 'file') addResult(m.job, m.rec, true);
+  else if (m.type === 'done') {
+    log(`✅ 完成，共 ${m.count} 个文件，用时 ${((Date.now() - startT) / 1000).toFixed(1)} 秒`, 'ok');
+    finish();
+  }
+}
+function finish() { busy = false; $('#runCard').hidden = true; $('#pick').style.pointerEvents = ''; $('#pick').style.opacity = ''; updateUsage(); }
+$('#cancelBtn').onclick = () => { worker.terminate(); makeWorker(); log('已取消', 'warn'); finish(); };
+if (supported) makeWorker();
+
+async function startJob(files) {
+  if (!supported || busy || !files.length) return;
+  busy = true; startT = Date.now();
+  $('#runCard').hidden = false; $('#runLabel').textContent = '准备中…'; $('#barFill').style.width = '0'; $('#runMeta').textContent = '';
+  $('#pick').style.pointerEvents = 'none'; $('#pick').style.opacity = '.5';
+  $('#log').innerHTML = '';
+  if (navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  worker.postMessage({ type: 'start', files: [...files], passwords: pws });
+}
+$('#fileInput').onchange = e => { startJob(e.target.files); e.target.value = ''; };
+const pick = $('#pick');
+['dragenter', 'dragover'].forEach(t => pick.addEventListener(t, e => { e.preventDefault(); pick.classList.add('drag'); }));
+['dragleave', 'drop'].forEach(t => pick.addEventListener(t, e => { e.preventDefault(); pick.classList.remove('drag'); }));
+pick.addEventListener('drop', e => startJob(e.dataTransfer.files));
+
+/* ---- 结果 ---- */
+async function getFile(job, rec) {
+  const root = await navigator.storage.getDirectory();
+  const d = await (await root.getDirectoryHandle(job)).getDirectoryHandle(rec.path[0]);
+  const f = await (await d.getFileHandle(rec.path[1])).getFile();
+  return new File([f], rec.name, { type: mimeOf(rec.name) });
+}
+function jobBox(job, top) {
+  let box = document.getElementById(job);
+  if (box) return box;
+  const res = $('#results'); const em = res.querySelector('.empty'); if (em) em.remove();
+  box = document.createElement('div'); box.className = 'job'; box.id = job;
+  const t = new Date(+job.split('-')[1]);
+  const h = document.createElement('div'); h.className = 'jobh';
+  h.innerHTML = `<span>${t.toLocaleString()}</span>`;
+  const del = document.createElement('button'); del.textContent = '删除这组'; del.className = 'danger'; del.style.cssText = 'padding:0 6px;font-size:12px;border:0;background:none';
+  del.onclick = async () => { if (busy) return; const root = await navigator.storage.getDirectory(); await root.removeEntry(job, { recursive: true }).catch(() => {}); box.remove(); emptyCheck(); updateUsage(); };
+  h.append(del); box.append(h);
+  top ? res.prepend(box) : res.append(box);
+  return box;
+}
+function emptyCheck() { const r = $('#results'); if (!r.children.length) r.innerHTML = '<div class="empty">还没有文件</div>'; }
+function addResult(job, rec, top) {
+  const box = jobBox(job, top);
+  const row = document.createElement('div'); row.className = 'file';
+  const ext = extOf(rec.name) || '?';
+  row.innerHTML = `<div class="ico">${ext.slice(0, 4)}</div><div class="grow"><div class="fn"></div><div class="meta"></div></div><div class="acts"></div>`;
+  row.querySelector('.fn').textContent = rec.name;
+  row.querySelector('.meta').textContent = fmt(rec.size) + (rec.from ? '  ·  来自 ' + rec.from : '');
+  const acts = row.querySelector('.acts');
+  const btn = (t, fn, cls) => { const b = document.createElement('button'); b.textContent = t; if (cls) b.className = cls; b.onclick = () => fn().catch(err => log('操作失败：' + err.message, 'err')); acts.append(b); return b; };
+  const kind = mimeOf(rec.name).split('/')[0];
+  if (kind === 'video' || kind === 'image' || kind === 'audio') btn('播放', async () => play(await getFile(job, rec), kind));
+  btn('保存', async () => {
+    const f = await getFile(job, rec); const url = URL.createObjectURL(f);
+    const a = document.createElement('a'); a.href = url; a.download = rec.name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
+  }, 'pri');
+  if (navigator.canShare) btn('分享', async () => {
+    const f = await getFile(job, rec);
+    if (!navigator.canShare({ files: [f] })) throw new Error('这个文件类型不支持分享，请用「保存」');
+    await navigator.share({ files: [f] }).catch(e => { if (e.name !== 'AbortError') throw e; });
+  });
+  box.append(row);
+}
+let playUrl = null;
+function play(file, kind) {
+  const box = $('#playBox'); box.innerHTML = '';
+  playUrl = URL.createObjectURL(file);
+  const el = document.createElement(kind === 'image' ? 'img' : 'video');
+  el.src = playUrl; if (kind !== 'image') { el.controls = true; el.autoplay = true; el.playsInline = true; }
+  box.append(el); $('#playName').textContent = file.name; $('#player').showModal();
+}
+$('#playClose').onclick = () => $('#player').close();
+$('#player').onclose = () => { $('#playBox').innerHTML = ''; if (playUrl) URL.revokeObjectURL(playUrl); playUrl = null; };
+
+async function loadOld() {
+  if (!supported) return;
+  const root = await navigator.storage.getDirectory();
+  const jobs = [];
+  for await (const [name, h] of root.entries()) if (h.kind === 'directory' && name.startsWith('job-')) jobs.push([name, h]);
+  jobs.sort((a, b) => b[0].localeCompare(a[0]));
+  for (const [name, h] of jobs) {
+    let man = null;
+    try { man = JSON.parse(await (await (await h.getFileHandle('manifest.json')).getFile()).text()); } catch (e) {}
+    if (!man || !man.files.length) { await root.removeEntry(name, { recursive: true }).catch(() => {}); continue; }
+    for (const rec of man.files) {
+      try { await (await h.getDirectoryHandle(rec.path[0])).getFileHandle(rec.path[1]); addResult(name, rec, false); } catch (e) {}
+    }
+  }
+  updateUsage();
+}
+async function updateUsage() {
+  if (!navigator.storage.estimate) return;
+  const e = await navigator.storage.estimate();
+  $('#usage').textContent = '占用 ' + fmt(e.usage || 0);
+}
+let clearArm = 0;
+$('#clearAll').onclick = async () => {
+  if (busy) return;
+  if (Date.now() - clearArm > 3000) { clearArm = Date.now(); $('#clearAll').textContent = '再点一次确认'; setTimeout(() => $('#clearAll').textContent = '全部清空', 3000); return; }
+  const root = await navigator.storage.getDirectory();
+  const names = []; for await (const [n] of root.entries()) names.push(n);
+  for (const n of names) await root.removeEntry(n, { recursive: true }).catch(() => {});
+  $('#results').innerHTML = ''; emptyCheck(); $('#clearAll').textContent = '全部清空'; updateUsage();
+};
+loadOld();
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
