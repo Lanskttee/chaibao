@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>拆包 · 自测</title>
+<style>body{font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:720px;margin:20px auto;padding:0 14px}
+.ok{color:#16a34a}.bad{color:#dc2626}pre{white-space:pre-wrap;word-break:break-all;background:#f3f4f6;padding:10px;border-radius:8px;font-size:12px}</style></head>
+<body>
+<h2>拆包 · 自测</h2>
+<p>自动解压 <code>dev/test-files/</code> 里的测试包（DZIP 套娃 + 两层密码、分卷、GBK 中文名），逐个核对 SHA-256。网址加 <code>?mem</code> 测内存模式。</p>
+<div id="sum">运行中…</div><pre id="out"></pre>
+<script>
+const out = document.getElementById('out'), say = t => { out.textContent += t + '\n'; };
+const hash = async b => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await b.arrayBuffer())), x => x.toString(16).padStart(2, '0')).join('');
+const forceMem = /[?&]mem\b/.test(location.search);
+async function readRec(job, rec) {
+  if (rec.blob) return rec.blob;
+  const root = await navigator.storage.getDirectory();
+  return (await (await (await root.getDirectoryHandle(job)).getDirectoryHandle(rec.path[0])).getFileHandle(rec.path[1])).getFile();
+}
+function runOne(files, passwords) {
+  return new Promise(res => {
+    const w = new Worker('../worker.js'), got = []; let job;
+    w.onmessage = e => {
+      const m = e.data;
+      if (m.type === 'log') say('  ' + m.text);
+      if (m.type === 'askPw') say('  ✗ 密码表里的密码没试出来，向用户要密码（视为失败）'), w.postMessage({ type: 'pw', value: null });
+      if (m.type === 'file') { job = m.job; got.push(m.rec); }
+      if (m.type === 'done') { w.terminate(); res({ job: m.job, got }); }
+    };
+    w.onerror = e => { say('  worker 错误：' + e.message); res({ got }); };
+    w.postMessage({ type: 'start', files, passwords, forceMem });
+  });
+}
+(async () => {
+  const base = 'test-files/';
+  const exp = await (await fetch(base + 'expected.json', { cache: 'no-store' })).json();
+  let pass = 0, fail = 0;
+  for (const [name, spec] of Object.entries(exp)) {
+    say('▶ ' + name);
+    const names = spec.volumes || [name];
+    const files = await Promise.all(names.map(async n => new File([await (await fetch(base + encodeURIComponent(n), { cache: 'no-store' })).blob()], n)));
+    const { job, got } = await runOne(files, spec.passwords || []);
+    for (const [fn, h] of Object.entries(spec.files)) {
+      const rec = got.find(r => r.name === fn);
+      const ok = rec && await hash(await readRec(job, rec)) === h;
+      ok ? pass++ : fail++;
+      say(`  ${ok ? '✅' : '❌'} ${fn}${rec ? '' : '（没解出来）'}`);
+    }
+    if (job && !forceMem) try { await (await navigator.storage.getDirectory()).removeEntry(job, { recursive: true }); } catch (e) {}
+  }
+  const s = document.getElementById('sum');
+  s.className = fail ? 'bad' : 'ok';
+  s.textContent = fail ? `❌ ${fail} 项失败，${pass} 项通过` : `✅ 全部通过（${pass} 项）${forceMem ? ' · 内存模式' : ''}`;
+})().catch(e => { say('出错：' + e); document.getElementById('sum').textContent = '❌ 出错'; });
+</script>
+</body></html>

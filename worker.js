@@ -256,9 +256,56 @@ function askPw(name, wrong) {
   return new Promise(res => { pwWaiter = res; post({ type: 'askPw', name, wrong }); });
 }
 
-/* ---------- OPFS 输出 ---------- */
-let jobDir, jobName, manifest, dirCounter;
+/* ---------- 输出存储：优先 OPFS（边解边写硬盘）；浏览器不支持时退回内存模式 ---------- */
+let jobDir, jobName, manifest, dirCounter, memMode = false, stage = '准备';
+
+// 内存模式：每 8MB 打包成一个 Blob（Chromium 会把大 Blob 换到磁盘），尽量少占内存
+class MemOut {
+  constructor() { this.truncate(); }
+  truncate() { this.parts = []; this.buf = []; this.bufLen = 0; this.blob = null; }
+  write(chunk) { this.buf.push(chunk.slice()); this.bufLen += chunk.length; if (this.bufLen >= 8 << 20) this.flush(); }
+  flush() { if (this.buf.length) { this.parts.push(new Blob(this.buf)); this.buf = []; this.bufLen = 0; } }
+  close() { this.flush(); this.blob = new Blob(this.parts); }
+}
+async function opfsProblem() {
+  try {
+    const root = await navigator.storage.getDirectory();
+    const fh = await root.getFileHandle('.probe', { create: true });
+    const h = await fh.createSyncAccessHandle();
+    h.write(new Uint8Array([1]), { at: 0 }); h.close();
+    await root.removeEntry('.probe');
+    return null;
+  } catch (e) { return e || new Error('unknown'); }
+}
+async function mkDir(name) {
+  return memMode ? { files: new Map() } : jobDir.getDirectoryHandle(name, { create: true });
+}
+async function openOut(dir, name) {
+  if (memMode) { const o = new MemOut(); dir.files.set(name, o); return { h: o, getFile: async () => new File([o.blob], name) }; }
+  const fh = await dir.getFileHandle(name, { create: true });
+  const h = await fh.createSyncAccessHandle();
+  return { h, getFile: () => fh.getFile() };
+}
+async function removeOut(dir, name) {
+  if (memMode) { dir.files.delete(name); return; }
+  try { await dir.removeEntry(name); } catch (e) {}
+}
+async function diagnose() {
+  const L = ['浏览器：' + navigator.userAgent];
+  const t = async (name, fn) => {
+    try { const r = await fn(); L.push('✅ ' + name + (r ? '：' + r : '')); }
+    catch (e) { L.push('❌ ' + name + '：' + (e && e.name ? e.name + ': ' + e.message : String(e))); }
+  };
+  await t('7-Zip 引擎（WebAssembly）', async () => { const r = await run7z(['i'], []); if (r.code !== 0) throw new Error('返回码 ' + r.code); });
+  await t('读取所选文件（FileReaderSync）', async () => { new FileReaderSync().readAsArrayBuffer(new Blob([new Uint8Array(4)])); });
+  await t('本地存储目录（OPFS）', async () => { await navigator.storage.getDirectory(); });
+  await t('本地存储写入（边解边写）', async () => { const e = await opfsProblem(); if (e) throw e; });
+  await t('可用空间', async () => { const e = await navigator.storage.estimate(); return (e.quota / 1073741824).toFixed(1) + ' GB'; });
+  return L;
+}
+
 async function writeManifest() {
+  if (memMode) return;
   const fh = await jobDir.getFileHandle('manifest.json', { create: true });
   const h = await fh.createSyncAccessHandle();
   const data = new TextEncoder().encode(JSON.stringify(manifest));
@@ -300,6 +347,7 @@ async function processArchive(vols, primary, depth, label) {
     const z = await dzipToZip(primary.blob);
     if (z) { primary.blob = z; isDzip = true; } else log(`⚠️ ${label} 像是 DZIP，但结构不完整`, 'warn');
   }
+  stage = '读取 ' + label;
   const L = await listArchive(vols, primary, depth === 0);
   if (!L) return 'na';
   if (L.cancelled) { log(`已跳过（未输入密码）：${label}`, 'warn'); return 'fail'; }
@@ -308,15 +356,17 @@ async function processArchive(vols, primary, depth, label) {
   if (!files.length) return 'ok';
 
   const dname = 'd' + (dirCounter++);
-  const dir = await jobDir.getDirectoryHandle(dname, { create: true });
+  stage = '创建输出文件 ' + label;
+  const dir = await mkDir(dname);
   const used = new Set();
   for (const f of files) {
     let n = cleanName(f.path), base = n, k = 1;
     while (used.has(n.toLowerCase())) { const m = base.match(/^(.*?)(\.[^.]*)?$/); n = `${m[1]}(${k++})${m[2] || ''}`; }
     used.add(n.toLowerCase()); f.out = n;
-    f.fh = await dir.getFileHandle(n, { create: true });
-    f.h = await f.fh.createSyncAccessHandle();
+    f.o = await openOut(dir, n);
+    f.h = f.o.h;
   }
+  stage = '解压 ' + label;
   const total = files.reduce((a, f) => a + (isNaN(f.size) ? 0 : f.size), 0);
   const known = files.every(f => !isNaN(f.size));
   const needPw = files.some(f => f.enc);
@@ -356,14 +406,14 @@ async function processArchive(vols, primary, depth, label) {
   for (const f of files) { try { f.h.flush(); f.h.close(); } catch (e) {} }
   if (!ok) {
     log(`❌ 解压失败：${label}${needPw ? '（密码错误或文件损坏）' : '（文件可能损坏或分卷不全）'}`, 'err');
-    for (const f of files) { try { await dir.removeEntry(f.out); } catch (e) {} }
+    for (const f of files) await removeOut(dir, f.out);
     return 'fail';
   }
 
   // 检查解出来的东西：还是压缩包就继续拆（套娃）
   const children = [];
   for (const f of files) {
-    const file = await f.fh.getFile();
+    const file = await f.o.getFile();
     f.info = sniff(await head(file, 600));
     f.blob = file;
     if (depth < 12 && archiveLike(f.out, f.info)) children.push(f);
@@ -378,22 +428,30 @@ async function processArchive(vols, primary, depth, label) {
     }
   }
   for (const f of files) {
-    if (consumed.has(f.out)) { try { await dir.removeEntry(f.out); } catch (e) {} continue; }
+    if (consumed.has(f.out)) { await removeOut(dir, f.out); continue; }
     let name = f.out;
     if (f.info.media && !f.info.ok.includes(extOf(name))) name += '.' + f.info.media;
     const rec = { path: [dname, f.out], name, size: f.blob.size, from: label, media: f.info.media || extOf(name) };
     manifest.files.push(rec);
-    post({ type: 'file', job: jobName, rec });
+    post({ type: 'file', job: jobName, rec: memMode ? { ...rec, blob: f.blob } : rec });
   }
   await writeManifest();
   return 'ok';
 }
 
-async function start(files) {
-  const root = await navigator.storage.getDirectory();
+async function start(files, forceMem) {
+  stage = '检查本地存储';
   jobName = 'job-' + Date.now();
-  jobDir = await root.getDirectoryHandle(jobName, { create: true });
+  const problem = forceMem ? { name: 'Forced', message: '网址带了 ?mem' } : await opfsProblem();
+  memMode = !!problem;
+  if (memMode) {
+    log(`⚠️ 这个浏览器不允许网页写本地存储（${problem.name}: ${problem.message}），已改用内存模式：照样能解，但特别大的文件可能失败，结果关掉页面后不保留。`, 'warn');
+    jobDir = null;
+  } else {
+    jobDir = await (await navigator.storage.getDirectory()).getDirectoryHandle(jobName, { create: true });
+  }
   manifest = { time: Date.now(), files: [] }; dirCounter = 1;
+  stage = '读取所选文件';
   const used = new Set();
   const vols = files.map(f => {
     let n = cleanName(f.name), k = 1; const b = n;
@@ -416,8 +474,15 @@ self.onmessage = async e => {
   const m = e.data;
   if (m.type === 'start') {
     pwList = m.passwords || [];
-    try { await start(m.files); }
-    catch (err) { log('出错了：' + (err && err.message || err), 'err'); post({ type: 'done', job: jobName, count: manifest ? manifest.files.length : 0 }); }
+    try { await start(m.files, m.forceMem); }
+    catch (err) {
+      let t = err && err.name ? `${err.name}: ${err.message}` : String(err);
+      if (/QuotaExceeded/i.test(t)) t += '（空间不够了，先「全部清空」）';
+      log(`出错了（${stage}）：${t}`, 'err');
+      post({ type: 'done', job: jobName, count: manifest ? manifest.files.length : 0 });
+    }
+  } else if (m.type === 'diag') {
+    post({ type: 'diag', lines: await diagnose() });
   } else if (m.type === 'pw') {
     const w = pwWaiter; pwWaiter = null; if (w) w(m.value);
   }

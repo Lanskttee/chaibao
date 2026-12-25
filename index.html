@@ -63,7 +63,7 @@
 <body>
 <main>
   <h1>📦 拆包 <small>套娃压缩包一键全拆</small></h1>
-  <div class="warnbox" id="nosupport">这个浏览器版本太旧，不支持本地存储（OPFS）。请用新版 Chrome / Safari（iOS 16.4+）。</div>
+  <div class="warnbox" id="nosupport">这个浏览器太旧，不支持 WebAssembly / Worker，无法运行。请换新版 Chrome / Safari / 系统自带浏览器。</div>
 
   <label class="pick" id="pick">
     <b>选择压缩包</b>
@@ -89,7 +89,7 @@
   </div>
 
   <div class="card">
-    <div class="sec"><span>日志</span></div>
+    <div class="sec"><span>日志</span><button id="diagBtn" style="padding:2px 10px;font-size:12px">诊断</button></div>
     <div id="log"></div>
   </div>
   <p class="hint">文件只在本机处理，不会上传。解出的文件先存在浏览器自己的空间里，点「保存」或「分享」导出到相册 / 文件；导出后可点「全部清空」释放空间。</p>
@@ -120,7 +120,8 @@ const MIME = { mp4:'video/mp4', m4v:'video/mp4', mov:'video/quicktime', mkv:'vid
   webp:'image/webp', heic:'image/heic', mp3:'audio/mpeg', m4a:'audio/mp4', flac:'audio/flac', wav:'audio/wav', ogg:'audio/ogg', pdf:'application/pdf', txt:'text/plain' };
 const extOf = n => { const m = n.match(/\.([^.]+)$/); return m ? m[1].toLowerCase() : ''; };
 const mimeOf = n => MIME[extOf(n)] || 'application/octet-stream';
-const supported = !!(navigator.storage && navigator.storage.getDirectory && self.Worker);
+const supported = !!(self.Worker && self.WebAssembly);
+const hasOPFS = !!(navigator.storage && navigator.storage.getDirectory);
 if (!supported) $('#nosupport').style.display = 'block';
 
 /* ---- 密码 ---- */
@@ -141,6 +142,12 @@ $('#pwInput').onkeydown = e => { if (e.key === 'Enter') $('#pwAdd').click(); };
 drawPws();
 
 /* ---- 日志 / 进度 ---- */
+function errText(e) {
+  const t = e && (e.name ? e.name + ': ' + e.message : String(e)) || '未知错误';
+  if (/NotAllowedError/i.test(t)) return t + '（浏览器拦截了这次操作，请再点一次按钮）';
+  if (/QuotaExceeded/i.test(t)) return t + '（空间不够了，先「全部清空」或删掉旧结果）';
+  return t;
+}
 function log(text, cls) { const d = document.createElement('div'); d.textContent = text; if (cls) d.className = cls; $('#log').append(d); $('#log').scrollTop = 1e9; }
 
 /* ---- Worker ---- */
@@ -167,6 +174,7 @@ function onMsg(e) {
     dlg.showModal(); setTimeout(() => $('#pwAsk').focus(), 50);
   }
   else if (m.type === 'pwOK') { addPw(m.pw); log('🔑 密码正确，已记住', 'ok'); }
+  else if (m.type === 'diag') { m.lines.forEach(l => log(l, l.startsWith('❌') ? 'err' : '')); $('#diagBtn').disabled = false; }
   else if (m.type === 'file') addResult(m.job, m.rec, true);
   else if (m.type === 'done') {
     log(`✅ 完成，共 ${m.count} 个文件，用时 ${((Date.now() - startT) / 1000).toFixed(1)} 秒`, 'ok');
@@ -183,8 +191,8 @@ async function startJob(files) {
   $('#runCard').hidden = false; $('#runLabel').textContent = '准备中…'; $('#barFill').style.width = '0'; $('#runMeta').textContent = '';
   $('#pick').style.pointerEvents = 'none'; $('#pick').style.opacity = '.5';
   $('#log').innerHTML = '';
-  if (navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  worker.postMessage({ type: 'start', files: [...files], passwords: pws });
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  worker.postMessage({ type: 'start', files: [...files], passwords: pws, forceMem: new URLSearchParams(location.search).has('mem') });
 }
 $('#fileInput').onchange = e => { startJob(e.target.files); e.target.value = ''; };
 const pick = $('#pick');
@@ -194,6 +202,7 @@ pick.addEventListener('drop', e => startJob(e.dataTransfer.files));
 
 /* ---- 结果 ---- */
 async function getFile(job, rec) {
+  if (rec.blob) return new File([rec.blob], rec.name, { type: mimeOf(rec.name) });   // 内存模式
   const root = await navigator.storage.getDirectory();
   const d = await (await root.getDirectoryHandle(job)).getDirectoryHandle(rec.path[0]);
   const f = await (await d.getFileHandle(rec.path[1])).getFile();
@@ -208,7 +217,11 @@ function jobBox(job, top) {
   const h = document.createElement('div'); h.className = 'jobh';
   h.innerHTML = `<span>${t.toLocaleString()}</span>`;
   const del = document.createElement('button'); del.textContent = '删除这组'; del.className = 'danger'; del.style.cssText = 'padding:0 6px;font-size:12px;border:0;background:none';
-  del.onclick = async () => { if (busy) return; const root = await navigator.storage.getDirectory(); await root.removeEntry(job, { recursive: true }).catch(() => {}); box.remove(); emptyCheck(); updateUsage(); };
+  del.onclick = async () => {
+    if (busy) return;
+    try { const root = await navigator.storage.getDirectory(); await root.removeEntry(job, { recursive: true }); } catch (e) {}
+    box.remove(); emptyCheck(); updateUsage();
+  };
   h.append(del); box.append(h);
   top ? res.prepend(box) : res.append(box);
   return box;
@@ -222,19 +235,27 @@ function addResult(job, rec, top) {
   row.querySelector('.fn').textContent = rec.name;
   row.querySelector('.meta').textContent = fmt(rec.size) + (rec.from ? '  ·  来自 ' + rec.from : '');
   const acts = row.querySelector('.acts');
-  const btn = (t, fn, cls) => { const b = document.createElement('button'); b.textContent = t; if (cls) b.className = cls; b.onclick = () => fn().catch(err => log('操作失败：' + err.message, 'err')); acts.append(b); return b; };
+  // Safari 要求「分享/保存」必须在点击的同一时刻同步发起，所以先把文件句柄准备好
+  let cached = null;
+  getFile(job, rec).then(f => { cached = f; }).catch(() => {});
+  const withFile = go => cached ? go(cached) : getFile(job, rec).then(f => { cached = f; return go(f); });
+  const fail = err => { if (err && err.name === 'AbortError') return; log(`操作失败：${errText(err)}`, 'err'); };
+  const btn = (t, fn, cls) => {
+    const b = document.createElement('button'); b.textContent = t; if (cls) b.className = cls;
+    b.onclick = () => { try { const r = fn(); if (r && r.catch) r.catch(fail); } catch (e) { fail(e); } };
+    acts.append(b); return b;
+  };
   const kind = mimeOf(rec.name).split('/')[0];
-  if (kind === 'video' || kind === 'image' || kind === 'audio') btn('播放', async () => play(await getFile(job, rec), kind));
-  btn('保存', async () => {
-    const f = await getFile(job, rec); const url = URL.createObjectURL(f);
+  if (kind === 'video' || kind === 'image' || kind === 'audio') btn('播放', () => withFile(f => play(f, kind)));
+  btn('保存', () => withFile(f => {
+    const url = URL.createObjectURL(f);
     const a = document.createElement('a'); a.href = url; a.download = rec.name; document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 120000);
-  }, 'pri');
-  if (navigator.canShare) btn('分享', async () => {
-    const f = await getFile(job, rec);
+  }), 'pri');
+  if (navigator.canShare) btn('分享', () => withFile(f => {
     if (!navigator.canShare({ files: [f] })) throw new Error('这个文件类型不支持分享，请用「保存」');
-    await navigator.share({ files: [f] }).catch(e => { if (e.name !== 'AbortError') throw e; });
-  });
+    return navigator.share({ files: [f] });
+  }));
   box.append(row);
 }
 let playUrl = null;
@@ -249,8 +270,10 @@ $('#playClose').onclick = () => $('#player').close();
 $('#player').onclose = () => { $('#playBox').innerHTML = ''; if (playUrl) URL.revokeObjectURL(playUrl); playUrl = null; };
 
 async function loadOld() {
-  if (!supported) return;
-  const root = await navigator.storage.getDirectory();
+  if (!supported || !hasOPFS) return;
+  let root;
+  try { root = await navigator.storage.getDirectory(); }
+  catch (e) { return; }   // 不支持本地存储的浏览器：解压时会自动改用内存模式
   const jobs = [];
   for await (const [name, h] of root.entries()) if (h.kind === 'directory' && name.startsWith('job-')) jobs.push([name, h]);
   jobs.sort((a, b) => b[0].localeCompare(a[0]));
@@ -265,20 +288,25 @@ async function loadOld() {
   updateUsage();
 }
 async function updateUsage() {
-  if (!navigator.storage.estimate) return;
-  const e = await navigator.storage.estimate();
-  $('#usage').textContent = '占用 ' + fmt(e.usage || 0);
+  try { const e = await navigator.storage.estimate(); $('#usage').textContent = '占用 ' + fmt(e.usage || 0); } catch (e) {}
 }
 let clearArm = 0;
 $('#clearAll').onclick = async () => {
   if (busy) return;
   if (Date.now() - clearArm > 3000) { clearArm = Date.now(); $('#clearAll').textContent = '再点一次确认'; setTimeout(() => $('#clearAll').textContent = '全部清空', 3000); return; }
-  const root = await navigator.storage.getDirectory();
-  const names = []; for await (const [n] of root.entries()) names.push(n);
-  for (const n of names) await root.removeEntry(n, { recursive: true }).catch(() => {});
+  try {
+    const root = await navigator.storage.getDirectory();
+    const names = []; for await (const [n] of root.entries()) names.push(n);
+    for (const n of names) await root.removeEntry(n, { recursive: true }).catch(() => {});
+  } catch (e) {}
   $('#results').innerHTML = ''; emptyCheck(); $('#clearAll').textContent = '全部清空'; updateUsage();
 };
-loadOld();
+loadOld().catch(e => log('读取旧结果失败：' + errText(e), 'err'));
+$('#diagBtn').onclick = () => {
+  if (busy || !worker) return;
+  $('#diagBtn').disabled = true; log('—— 诊断中 ——');
+  worker.postMessage({ type: 'diag' });
+};
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>

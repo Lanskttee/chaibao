@@ -1,0 +1,27 @@
+{
+  "套娃测试.dzip": {
+    "passwords": [
+      "abc",
+      "123"
+    ],
+    "files": {
+      "第3集.mp4": "3019c0338335010cf08ab59a1d0ef23623a8f32df614d1d987f78b996474bf02",
+      "封面.jpg": "a3e0e04cda9dac781fceb86b7f1f5a9528cad805d5362e9a77c00021b1b08ca5"
+    }
+  },
+  "分卷.7z.001": {
+    "volumes": [
+      "分卷.7z.001",
+      "分卷.7z.002",
+      "分卷.7z.003"
+    ],
+    "files": {
+      "分卷视频.mp4": "d01049064b4ad29b43d28f27b651e101904dfc3d60e0cb3527ecd728666f43c3"
+    }
+  },
+  "gbk中文名.zip": {
+    "files": {
+      "第一集.txt": "b82dc69f232a8e2adeca7f6dbee1307c43e1c423daf0b4eb959e748047697638"
+    }
+  }
+}
