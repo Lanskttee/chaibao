@@ -4,6 +4,7 @@
 |---|---|
 | `serve.py` | 本机预览：`python dev/serve.py` → http://127.0.0.1:8765（修正了 Windows 上 .js 的 MIME 类型） |
 | `test.html` | 浏览器自测：打开 http://127.0.0.1:8765/dev/test.html ，加 `?mem` 测内存模式 |
+| 调试开关 | 主页面网址加 `?mem`（强制内存输出）、`?copy`（强制先在页面把文件读进内存，模拟后台不能读文件的浏览器），可以同时用 |
 | `make-test-files.cjs` | 重新生成 `test-files/` 和 `expected.json`：`node dev/make-test-files.cjs`（只依赖仓库自带的 7zz，无需 npm install） |
 | `test-files/` | 测试包：DZIP 三层套娃 + 两层密码 + 改坏的后缀、7z 分卷、GBK 中文名 ZIP |
 

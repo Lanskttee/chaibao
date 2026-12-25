@@ -292,6 +292,10 @@ async function removeOut(dir, name) {
 }
 async function diagnose() {
   const L = ['浏览器：' + navigator.userAgent];
+  if (lastPicked.length) await (async () => {
+    try { new FileReaderSync().readAsArrayBuffer(lastPicked[0].slice(0, 16)); L.push('✅ 后台读取刚选的文件'); }
+    catch (e) { L.push('❌ 后台读取刚选的文件：' + e.name + ': ' + e.message); }
+  })();
   const t = async (name, fn) => {
     try { const r = await fn(); L.push('✅ ' + name + (r ? '：' + r : '')); }
     catch (e) { L.push('❌ ' + name + '：' + (e && e.name ? e.name + ': ' + e.message : String(e))); }
@@ -439,7 +443,12 @@ async function processArchive(vols, primary, depth, label) {
   return 'ok';
 }
 
-async function start(files, forceMem) {
+async function start(files, forceMem, copied, forceCopy) {
+  // 有的浏览器（如部分华为浏览器）不允许后台线程读取用户选的文件：先试读，不行就让页面先读进内存
+  if (!copied) {
+    try { if (forceCopy) throw new Error('网址带了 ?copy'); for (const f of files) new FileReaderSync().readAsArrayBuffer(f.slice(0, 16)); }
+    catch (e) { post({ type: 'needCopy', reason: (e && e.name ? e.name + ': ' + e.message : String(e)) }); return; }
+  }
   stage = '检查本地存储';
   jobName = 'job-' + Date.now();
   const problem = forceMem ? { name: 'Forced', message: '网址带了 ?mem' } : await opfsProblem();
@@ -470,11 +479,14 @@ async function start(files, forceMem) {
   post({ type: 'done', job: jobName, count: manifest.files.length });
 }
 
+let lastPicked = [];
+self.addEventListener('unhandledrejection', e => { const r = e.reason; log(`未处理的错误（${stage}）：${r && r.name ? r.name + ': ' + r.message : r}`, 'err'); });
+self.addEventListener('error', e => log(`脚本错误（${stage}）：${e.message} @${e.lineno}`, 'err'));
 self.onmessage = async e => {
   const m = e.data;
   if (m.type === 'start') {
-    pwList = m.passwords || [];
-    try { await start(m.files, m.forceMem); }
+    pwList = m.passwords || []; lastPicked = m.files;
+    try { await start(m.files, m.forceMem, m.copied, m.forceCopy); }
     catch (err) {
       let t = err && err.name ? `${err.name}: ${err.message}` : String(err);
       if (/QuotaExceeded/i.test(t)) t += '（空间不够了，先「全部清空」）';

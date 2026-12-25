@@ -1,6 +1,6 @@
 // 离线缓存：页面/脚本优先联网拿最新版（3 秒连不上就用缓存），7-Zip 引擎等大文件直接用缓存。
-// 发布新版本时把 CACHE 的版本号 +1。
-const CACHE = 'chaibao-v4';
+// 发布新版本时把 CACHE 的版本号 +1（index.html 里的 VERSION 也一起改）。
+const CACHE = 'chaibao-v5';
 const FILES = ['./', 'index.html', 'worker.js', '7zz.umd.js', '7zz.wasm', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
 
 self.addEventListener('install', e => {

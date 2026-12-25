@@ -62,7 +62,7 @@
 </head>
 <body>
 <main>
-  <h1>📦 拆包 <small>套娃压缩包一键全拆</small></h1>
+  <h1>📦 拆包 <small>套娃压缩包一键全拆 · <span id="ver"></span></small></h1>
   <div class="warnbox" id="nosupport">这个浏览器太旧，不支持 WebAssembly / Worker，无法运行。请换新版 Chrome / Safari / 系统自带浏览器。</div>
 
   <label class="pick" id="pick">
@@ -151,11 +151,15 @@ function errText(e) {
 function log(text, cls) { const d = document.createElement('div'); d.textContent = text; if (cls) d.className = cls; $('#log').append(d); $('#log').scrollTop = 1e9; }
 
 /* ---- Worker ---- */
-let worker = null, busy = false, startT = 0;
+const VERSION = 'v5';
+$('#ver').textContent = VERSION;
+let worker = null, busy = false, startT = 0, lastFiles = [], copied = false;
+window.addEventListener('error', e => log(`页面错误：${e.message} @${(e.filename || '').split('/').pop()}:${e.lineno}`, 'err'));
+window.addEventListener('unhandledrejection', e => log('页面错误：' + errText(e.reason), 'err'));
 function makeWorker() {
   worker = new Worker('worker.js');
   worker.onmessage = onMsg;
-  worker.onerror = e => { log('引擎出错：' + (e.message || e), 'err'); finish(); };
+  worker.onerror = e => { log(`引擎出错：${e.message || e} @${(e.filename || '').split('/').pop()}:${e.lineno || ''}`, 'err'); finish(); };
 }
 function onMsg(e) {
   const m = e.data;
@@ -174,6 +178,10 @@ function onMsg(e) {
     dlg.showModal(); setTimeout(() => $('#pwAsk').focus(), 50);
   }
   else if (m.type === 'pwOK') { addPw(m.pw); log('🔑 密码正确，已记住', 'ok'); }
+  else if (m.type === 'needCopy') {
+    log(`⚠️ 浏览器不让后台读取所选文件（${m.reason}），改为先把文件读进内存再解压…`, 'warn');
+    copyAndRestart();
+  }
   else if (m.type === 'diag') { m.lines.forEach(l => log(l, l.startsWith('❌') ? 'err' : '')); $('#diagBtn').disabled = false; }
   else if (m.type === 'file') addResult(m.job, m.rec, true);
   else if (m.type === 'done') {
@@ -185,6 +193,17 @@ function finish() { busy = false; $('#runCard').hidden = true; $('#pick').style.
 $('#cancelBtn').onclick = () => { worker.terminate(); makeWorker(); log('已取消', 'warn'); finish(); };
 if (supported) makeWorker();
 
+async function copyAndRestart() {
+  try {
+    const copies = [];
+    for (const f of lastFiles) copies.push(new File([await f.arrayBuffer()], f.name));
+    copied = true;
+    sendStart(copies);
+  } catch (e) { log('读取所选文件失败：' + errText(e), 'err'); finish(); }
+}
+function sendStart(files) {
+  worker.postMessage({ type: 'start', files, passwords: pws, copied, forceMem: new URLSearchParams(location.search).has('mem'), forceCopy: new URLSearchParams(location.search).has('copy') });
+}
 async function startJob(files) {
   if (!supported || busy || !files.length) return;
   busy = true; startT = Date.now();
@@ -192,7 +211,8 @@ async function startJob(files) {
   $('#pick').style.pointerEvents = 'none'; $('#pick').style.opacity = '.5';
   $('#log').innerHTML = '';
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  worker.postMessage({ type: 'start', files: [...files], passwords: pws, forceMem: new URLSearchParams(location.search).has('mem') });
+  lastFiles = [...files]; copied = false;
+  sendStart(lastFiles);
 }
 $('#fileInput').onchange = e => { startJob(e.target.files); e.target.value = ''; };
 const pick = $('#pick');
@@ -308,7 +328,12 @@ $('#diagBtn').onclick = () => {
   worker.postMessage({ type: 'diag' });
 };
 
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  // 有新版本接管时自动刷新一次，免得一直用旧缓存
+  const hadCtrl = !!navigator.serviceWorker.controller; let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtrl && !reloaded && !busy) { reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+}
 </script>
 </body>
 </html>
